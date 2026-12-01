@@ -1,0 +1,75 @@
+name: uptime
+
+# Monitors iprani.com and the enquiry path. See monitoring/README.md for what
+# this does and does not cover.
+#
+# GitHub's scheduled runs are best-effort and can be delayed, so treat this as
+# "we find out within the hour", not a 60-second SLA.
+
+on:
+  schedule:
+    # Core checks. Minute 3 rather than 0: the top of the hour is the busiest
+    # slot on GitHub's scheduler and the most likely to be delayed or dropped.
+    - cron: '3,13,23,33,43,53 * * * *'
+    # Once daily, adds the Resend domain-status check when a key is configured.
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'core or full'
+        type: choice
+        options: [core, full]
+        default: core
+      inject_site:
+        description: 'Override the site URL to deliberately break a check (alarm test)'
+        type: string
+        default: ''
+      inject_api:
+        description: 'Override the enquiry endpoint URL (alarm test)'
+        type: string
+        default: ''
+      inject_apex:
+        description: 'Override the apex hostname (alarm test)'
+        type: string
+        default: ''
+      inject_tls_min_days:
+        description: 'Raise the TLS minimum-days threshold to force a failure (alarm test)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  issues: write # opens and closes the single de-duplicating alert issue
+
+# The alert issue is shared mutable state. Two overlapping runs could both
+# decide to open it, so never run two at once, and let the in-flight one finish
+# rather than cancelling it mid-way through opening or closing an issue.
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run checks
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESEND_ALERT_API_KEY: ${{ secrets.RESEND_ALERT_API_KEY }}
+          # Only set if a full_access key is ever provisioned; a sending-only
+          # key cannot read domain status, so this is normally absent and the
+          # domain-status check skips.
+          RESEND_API_KEY: ${{ secrets.RESEND_DOMAIN_READ_API_KEY }}
+          MONITOR_MODE: ${{ github.event.schedule == '17 7 * * *' && 'full' || inputs.mode || 'core' }}
+          MONITOR_SITE: ${{ inputs.inject_site }}
+          MONITOR_API: ${{ inputs.inject_api }}
+          MONITOR_APEX: ${{ inputs.inject_apex }}
+          MONITOR_TLS_MIN_DAYS: ${{ inputs.inject_tls_min_days }}
+        run: node monitoring/monitor.mjs
